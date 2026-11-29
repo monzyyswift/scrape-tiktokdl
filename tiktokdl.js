@@ -2,8 +2,6 @@ const axios = require('axios');
 const { wrapper } = require('axios-cookiejar-support');
 const { CookieJar } = require('tough-cookie');
 const cheerio = require('cheerio');
-const fs = require('fs');
-const path = require('path');
 const readline = require('readline/promises');
 const { stdin: input, stdout: output } = require('process');
 
@@ -190,12 +188,7 @@ function validasiBufferMedia(buffer, contentType, ekstensi) {
     return { valid: true, alasan: 'OK' };
 }
 
-async function downloadFileKeLokal(client, mediaUrl, ekstensi) {
-    const folderDownloads = path.join(__dirname, 'downloads');
-    if (!fs.existsSync(folderDownloads)) {
-        fs.mkdirSync(folderDownloads, { recursive: true });
-    }
-
+async function unduhDanValidasiMedia(client, mediaUrl, ekstensi) {
     const responFile = await client.get(mediaUrl, {
         responseType: 'arraybuffer',
         timeout: 45000,
@@ -222,38 +215,39 @@ async function downloadFileKeLokal(client, mediaUrl, ekstensi) {
         };
     }
 
-    const namaFile = `tiktok_${Date.now()}.${ekstensi}`;
-    const lokasiSimpan = path.join(folderDownloads, namaFile);
-
-    fs.writeFileSync(lokasiSimpan, buffer);
-
     return {
         ok: true,
         status: responFile.status,
         contentType,
-        filePath: lokasiSimpan,
         sizeBytes: buffer.length
+    };
+}
+
+function buatClientScrape() {
+    const jar = new CookieJar();
+    return {
+        client: wrapper(
+            axios.create({
+                jar,
+                withCredentials: true,
+                timeout: 25000,
+                validateStatus: () => true,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
+                    'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+                    'Referer': TARGET_URL,
+                    'Origin': 'https://tiktokdl.app'
+                }
+            })
+        ),
+        jar
     };
 }
 
 async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
     const infoPilihan = MENU_PILIHAN[pilihanKode] || MENU_PILIHAN['1'];
-    const jar = new CookieJar();
-    const client = wrapper(
-        axios.create({
-            jar,
-            withCredentials: true,
-            timeout: 25000,
-            validateStatus: () => true,
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
-                'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-                'Referer': TARGET_URL,
-                'Origin': 'https://tiktokdl.app'
-            }
-        })
-    );
+    const { client, jar } = buatClientScrape();
 
     try {
         const halamanAwal = await client.get(TARGET_URL);
@@ -265,8 +259,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Gagal mengakses ${TARGET_URL} (status ${halamanAwal.status})`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
@@ -322,8 +315,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Server ${TARGET_URL} menolak permintaan proses (status ${responPost.status})`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
@@ -337,14 +329,13 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Link unduhan valid untuk pilihan [${infoPilihan.kode}] (${infoPilihan.label}) tidak ditemukan pada respons server.`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
         let gagalTerakhir = null;
         for (const kandidat of terurut) {
-            const hasilUnduh = await downloadFileKeLokal(client, kandidat.url, kandidat.ekstensi);
+            const hasilUnduh = await unduhDanValidasiMedia(client, kandidat.url, kandidat.ekstensi);
             if (hasilUnduh.ok) {
                 return {
                     creator: CREATOR_NAME,
@@ -356,8 +347,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                     format: kandidat.ekstensi,
                     opsi_terpilih: kandidat.label,
                     download_url: kandidat.url,
-                    file_size_bytes: hasilUnduh.sizeBytes,
-                    downloaded_file: hasilUnduh.filePath
+                    file_size_bytes: hasilUnduh.sizeBytes
                 };
             }
             gagalTerakhir = hasilUnduh;
@@ -369,8 +359,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
             message: gagalTerakhir ? gagalTerakhir.error : `Gagal mengunduh file untuk pilihan [${infoPilihan.kode}].`,
             pilihan_angka: infoPilihan.kode,
             format: infoPilihan.mode,
-            url_tiktok: tiktokUrl,
-            downloaded_file: null
+            url_tiktok: tiktokUrl
         };
     } catch (err) {
         return {
@@ -380,8 +369,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
             sumber: TARGET_URL,
             url_tiktok: tiktokUrl,
             pilihan_angka: infoPilihan.kode,
-            format: infoPilihan.mode,
-            downloaded_file: null
+            format: infoPilihan.mode
         };
     }
 }
@@ -399,8 +387,7 @@ async function main() {
                 creator: CREATOR_NAME,
                 http_code: 400,
                 message: 'URL tidak valid. Masukkan link dari tiktok.com atau vt.tiktok.com.',
-                url_tiktok: tiktokUrl || null,
-                downloaded_file: null
+                url_tiktok: tiktokUrl || null
             }, null, 2));
             return;
         }

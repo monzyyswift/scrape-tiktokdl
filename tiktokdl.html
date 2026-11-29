@@ -452,7 +452,7 @@
         updateProgress(80, 'Memvalidasi file hasil unduhan...');
         const data = await response.json();
 
-        if (!response.ok || data.http_code >= 400 || !data.public_url) {
+        if (!response.ok || data.http_code >= 400 || !data.download_url) {
           throw new Error(data.message || 'Server gagal mengekstrak media dari tautan tersebut.');
         }
 
@@ -462,9 +462,9 @@
             title: data.opsi_terpilih || 'Media Berhasil Diekstrak',
             format: data.format || 'mp4',
             sizeBytes: data.file_size_bytes || 0,
-            mediaUrl: data.preview_url || data.public_url,
-            downloadUrl: data.public_url,
-            fileName: data.file_name || data.public_url.split('/').pop()
+            mediaUrl: data.download_url,
+            downloadUrl: data.download_url,
+            fileName: data.file_name || (data.download_url ? data.download_url.split('/').pop() : 'tiktok_media.mp4')
           });
         }, 250);
 

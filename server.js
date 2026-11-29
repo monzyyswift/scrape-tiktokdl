@@ -2,12 +2,8 @@ const axios = require('axios');
 const { wrapper } = require('axios-cookiejar-support');
 const { CookieJar } = require('tough-cookie');
 const cheerio = require('cheerio');
-const fs = require('fs');
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
-const { execFile } = require('child_process');
-const ffmpegPath = require('ffmpeg-static');
 
 const CREATOR_NAME = 'Revand Abdurrahman Khadafi';
 const TARGET_URL = 'https://tiktokdl.app/';
@@ -188,12 +184,49 @@ function validasiBufferMedia(buffer, contentType, ekstensi) {
     return { valid: true, alasan: 'OK' };
 }
 
-async function downloadFileKeLokal(client, mediaUrl, ekstensi) {
-    const folderDownloads = path.join(__dirname, 'downloads');
-    if (!fs.existsSync(folderDownloads)) {
-        fs.mkdirSync(folderDownloads, { recursive: true });
+function setHeaderResponsStream(res, contentType, ekstensi) {
+    const ct = (contentType || '').toLowerCase();
+    const fallback = ekstensi === 'mp3' ? 'audio/mpeg' : 'video/mp4';
+    res.setHeader('Content-Type', ct || fallback);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'no-store');
+    return ct || fallback;
+}
+
+async function streamFileKeRes(client, res, mediaUrl, ekstensi) {
+    const responStream = await client.get(mediaUrl, {
+        responseType: 'stream',
+        timeout: 45000,
+        maxRedirects: 5
+    });
+
+    if (responStream.status >= 400) {
+        if (responStream.data && typeof responStream.data.destroy === 'function') {
+            responStream.data.destroy();
+        }
+        return {
+            ok: false,
+            status: responStream.status,
+            error: `Gagal mengunduh file media (HTTP ${responStream.status})`
+        };
     }
 
+    res.status(200);
+    const contentType = setHeaderResponsStream(res, responStream.headers['content-type'], ekstensi);
+
+    return new Promise((resolve) => {
+        const streamData = responStream.data;
+        streamData.on('error', (err) => {
+            resolve({ ok: false, status: 502, error: `Gagal streaming file media: ${err.message}` });
+        });
+        streamData.on('end', () => {
+            resolve({ ok: true, status: responStream.status, contentType, streamed: true });
+        });
+        streamData.pipe(res);
+    });
+}
+
+async function unduhDanValidasiMedia(client, mediaUrl, ekstensi) {
     const responFile = await client.get(mediaUrl, {
         responseType: 'arraybuffer',
         timeout: 45000,
@@ -220,64 +253,17 @@ async function downloadFileKeLokal(client, mediaUrl, ekstensi) {
         };
     }
 
-    const namaFile = `tiktok_${Date.now()}.${ekstensi}`;
-    const lokasiSimpan = path.join(folderDownloads, namaFile);
-
-    fs.writeFileSync(lokasiSimpan, buffer);
-
     return {
         ok: true,
         status: responFile.status,
         contentType,
-        filePath: lokasiSimpan,
-        fileName: namaFile,
-        sizeBytes: buffer.length,
-        isHevc: ekstensi === 'mp4' && (
-            buffer.includes(Buffer.from('hvc1')) ||
-            buffer.includes(Buffer.from('hev1'))
-        )
+        sizeBytes: buffer.length
     };
 }
 
-function buatPreviewKompatibel(filePath) {
-    if (!ffmpegPath) {
-        throw new Error('FFmpeg tidak tersedia untuk platform ini.');
-    }
 
-    const previewPath = path.join(
-        path.dirname(filePath),
-        `${path.basename(filePath, path.extname(filePath))}_preview.mp4`
-    );
 
-    return new Promise((resolve, reject) => {
-        execFile(ffmpegPath, [
-            '-hide_banner',
-            '-loglevel', 'error',
-            '-y',
-            '-i', filePath,
-            '-map', '0:v:0',
-            '-map', '0:a?',
-            '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-            '-c:v', 'libx264',
-            '-preset', 'veryfast',
-            '-crf', '23',
-            '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac',
-            '-b:a', '128k',
-            '-movflags', '+faststart',
-            previewPath
-        ], { windowsHide: true, timeout: 180000, maxBuffer: 1024 * 1024 }, (error) => {
-            if (error) {
-                reject(new Error(`Gagal membuat preview video: ${error.message}`));
-                return;
-            }
-            resolve(previewPath);
-        });
-    });
-}
-
-async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
-    const infoPilihan = MENU_PILIHAN[pilihanKode] || MENU_PILIHAN['1'];
+function buatClientScrape() {
     const jar = new CookieJar();
     const client = wrapper(
         axios.create({
@@ -294,6 +280,12 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
             }
         })
     );
+    return { client, jar };
+}
+
+async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1', scrapeClient = buatClientScrape()) {
+    const infoPilihan = MENU_PILIHAN[pilihanKode] || MENU_PILIHAN['1'];
+    const { client, jar } = scrapeClient;
 
     try {
         const halamanAwal = await client.get(TARGET_URL);
@@ -305,8 +297,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Gagal mengakses ${TARGET_URL} (status ${halamanAwal.status})`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
@@ -362,8 +353,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Server ${TARGET_URL} menolak permintaan proses (status ${responPost.status})`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
@@ -377,14 +367,13 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                 message: `Link unduhan valid untuk pilihan [${infoPilihan.kode}] (${infoPilihan.label}) tidak ditemukan pada respons server.`,
                 pilihan_angka: infoPilihan.kode,
                 format: infoPilihan.mode,
-                url_tiktok: tiktokUrl,
-                downloaded_file: null
+                url_tiktok: tiktokUrl
             };
         }
 
         let gagalTerakhir = null;
         for (const kandidat of terurut) {
-            const hasilUnduh = await downloadFileKeLokal(client, kandidat.url, kandidat.ekstensi);
+            const hasilUnduh = await unduhDanValidasiMedia(client, kandidat.url, kandidat.ekstensi);
             if (hasilUnduh.ok) {
                 return {
                     creator: CREATOR_NAME,
@@ -396,10 +385,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
                     format: kandidat.ekstensi,
                     opsi_terpilih: kandidat.label,
                     download_url: kandidat.url,
-                    file_size_bytes: hasilUnduh.sizeBytes,
-                    file_name: hasilUnduh.fileName,
-                    is_hevc: hasilUnduh.isHevc,
-                    downloaded_file: hasilUnduh.filePath
+                    file_size_bytes: hasilUnduh.sizeBytes
                 };
             }
             gagalTerakhir = hasilUnduh;
@@ -411,8 +397,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
             message: gagalTerakhir ? gagalTerakhir.error : `Gagal mengunduh file untuk pilihan [${infoPilihan.kode}].`,
             pilihan_angka: infoPilihan.kode,
             format: infoPilihan.mode,
-            url_tiktok: tiktokUrl,
-            downloaded_file: null
+            url_tiktok: tiktokUrl
         };
     } catch (err) {
         return {
@@ -422,8 +407,7 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
             sumber: TARGET_URL,
             url_tiktok: tiktokUrl,
             pilihan_angka: infoPilihan.kode,
-            format: infoPilihan.mode,
-            downloaded_file: null
+            format: infoPilihan.mode
         };
     }
 }
@@ -431,15 +415,19 @@ async function prosesTikTokDlApp(tiktokUrl, pilihanKode = '1') {
 const app = express();
 app.use(cors());
 app.use(express.json());
-app.use('/downloads', express.static(path.join(__dirname, 'downloads')));
 app.use(express.static(__dirname));
 
 app.get('/api/health', (req, res) => {
-    res.json({ ok: true, creator: CREATOR_NAME });
+    res.json({
+        ok: true,
+        creator: CREATOR_NAME,
+        http_code: 200,
+        message: 'Backend scraper aktif dan siap melayani permintaan media.'
+    });
 });
 
 app.post('/api/download', async (req, res) => {
-    const { url, pilihan } = req.body || {};
+    const { url, pilihan, stream } = req.body || {};
     if (!url || !url.includes('tiktok.com')) {
         return res.status(400).json({
             creator: CREATOR_NAME,
@@ -448,31 +436,40 @@ app.post('/api/download', async (req, res) => {
         });
     }
 
-    const hasil = await prosesTikTokDlApp(url.trim(), String(pilihan || '1'));
-    if (hasil.downloaded_file) {
-        const namaFile = hasil.file_name || path.basename(hasil.downloaded_file);
-        hasil.public_url = `http://localhost:${PORT}/downloads/${namaFile}`;
+    try {
+        const scrapeClient = buatClientScrape();
+        const hasil = await prosesTikTokDlApp(url.trim(), String(pilihan || '1'), scrapeClient);
 
-        if (hasil.is_hevc) {
-            try {
-                const previewPath = await buatPreviewKompatibel(hasil.downloaded_file);
-                const previewName = path.basename(previewPath);
-                hasil.preview_url = `http://localhost:${PORT}/downloads/${previewName}`;
-            } catch (error) {
-                return res.status(500).json({
-                    creator: CREATOR_NAME,
-                    http_code: 500,
-                    message: error.message,
-                    public_url: hasil.public_url,
-                    file_name: namaFile
-                });
+        const statusCode = hasil.http_code >= 100 && hasil.http_code < 600 ? hasil.http_code : 200;
+
+        if (stream === true && statusCode === 200 && hasil.download_url) {
+            const hasilStream = await streamFileKeRes(scrapeClient.client, res, hasil.download_url, hasil.format);
+
+            if (!hasilStream.ok) {
+                if (!res.headersSent) {
+                    return res.status(hasilStream.status).json({
+                        creator: CREATOR_NAME,
+                        http_code: hasilStream.status,
+                        message: hasilStream.error,
+                        url_tiktok: url.trim(),
+                        pilihan_angka: hasil.pilihan_angka,
+                        format: hasil.format
+                    });
+                }
             }
-        }
-    }
-    delete hasil.is_hevc;
 
-    const statusCode = hasil.http_code >= 100 && hasil.http_code < 600 ? hasil.http_code : 200;
-    res.status(statusCode).json(hasil);
+            return;
+        }
+
+        return res.status(statusCode).json(hasil);
+    } catch (err) {
+        const statusCode = err.response ? err.response.status : 500;
+        return res.status(statusCode).json({
+            creator: CREATOR_NAME,
+            http_code: statusCode,
+            message: `Terjadi kesalahan: ${err.message}`
+        });
+    }
 });
 
 app.listen(PORT, () => {
